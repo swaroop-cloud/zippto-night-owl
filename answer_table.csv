@@ -1,0 +1,179 @@
+﻿Question,Result,SQL query,Answer
+Q1," delivered_orders
+           316981","SELECT COUNT(*) AS delivered_orders
+FROM delivered_orders;","There were 316,981 unique delivered, non-test orders across the full dataset."
+Q2,"     city     net_gmv
+Bengaluru 32123771.74
+   Mumbai 29164027.49
+ Gurugram 17017372.66
+Hyderabad 16815852.52","SELECT
+    city_clean AS city,
+    ROUND(SUM(net_gmv), 2) AS net_gmv
+FROM delivered_orders
+WHERE since_launch = TRUE
+GROUP BY city_clean
+ORDER BY net_gmv DESC;","Net GMV was highest in Bengaluru (₹32.12M), followed by Mumbai (₹29.16M), Gurugram (₹17.02M), and Hyderabad (₹16.82M)."
+Q3," night_orders  total_orders  night_share_pct
+        29343        173726            16.89","SELECT
+    COUNT(*) FILTER (WHERE time_band = 'night') AS night_orders,
+    COUNT(*) AS total_orders,
+    ROUND(
+        100.0 * COUNT(*) FILTER (WHERE time_band = 'night')
+        / COUNT(*),
+        2
+    ) AS night_share_pct
+FROM delivered_orders
+WHERE since_launch = TRUE;","Since launch, 29,343 of 173,726 delivered orders occurred at night (16.89%)."
+Q4,"time_band  total_orders  avg_order_value
+      day        144383           575.30
+    night         29343           475.08","SELECT
+    time_band,
+    COUNT(*) AS total_orders,
+    ROUND(AVG(gmv), 2) AS avg_order_value
+FROM delivered_orders
+WHERE since_launch = TRUE
+GROUP BY time_band
+ORDER BY time_band;",Average order value was ₹575.30 by day and ₹475.08 at night.
+Q5,"time_band  total_orders  on_time_orders  on_time_pct
+      day        144383           96136        66.58
+    night         29343           23566        80.31","SELECT
+    time_band,
+    COUNT(*) AS total_orders,
+    COUNT(*) FILTER (
+        WHERE delivered_minutes <= promised_minutes
+    ) AS on_time_orders,
+    ROUND(
+        100.0 * COUNT(*) FILTER (
+            WHERE delivered_minutes <= promised_minutes
+        ) / COUNT(*),
+        2
+    ) AS on_time_pct
+FROM delivered_orders
+WHERE since_launch = TRUE
+GROUP BY time_band
+ORDER BY time_band;",On-time delivery was 66.58% by day and 80.31% at night.
+Q6,"time_band  total_orders  total_margin  margin_per_order
+      day        144383   14071965.05             97.46
+    night         29343    -644915.68            -21.98","WITH order_margin AS (
+    SELECT
+        d.time_band,
+        0.22 * d.net_gmv + d.delivery_fee
+            - 7 - r.rider_cost_per_order AS margin
+    FROM delivered_orders d
+    JOIN rider_costs r
+      ON EXTRACT(HOUR FROM d.created_at_ist) = r.hour
+    WHERE d.since_launch = TRUE
+),
+night_cost AS (
+    SELECT
+        COUNT(*) * 56 * 2300 AS fixed_cost
+    FROM stores
+    WHERE night_enabled = TRUE
+)
+SELECT
+    time_band,
+    COUNT(*) AS total_orders,
+    ROUND(SUM(margin) -
+        CASE WHEN time_band = 'night'
+             THEN (SELECT fixed_cost FROM night_cost)
+             ELSE 0 END, 2
+    ) AS total_margin,
+    ROUND((SUM(margin) -
+        CASE WHEN time_band = 'night'
+             THEN (SELECT fixed_cost FROM night_cost)
+             ELSE 0 END) / COUNT(*), 2
+    ) AS margin_per_order
+FROM order_margin
+GROUP BY time_band
+ORDER BY time_band;","After fixed costs, contribution per order was ₹97.46 by day and −₹21.98 at night."
+Q7,"     city  night_orders  fixed_cost  margin_per_night_order
+Hyderabad          5061      515200                  -52.24
+ Gurugram          5239      515200                  -51.09
+   Mumbai          8973      515200                   -9.97
+Bengaluru         10070      515200                   -2.33","WITH city_margin AS (
+    SELECT
+        d.city_clean AS city,
+        COUNT(*) AS night_orders,
+        SUM(
+            0.22 * d.net_gmv + d.delivery_fee
+            - 7 - r.rider_cost_per_order
+        ) AS margin_before_fixed
+    FROM delivered_orders d
+    JOIN rider_costs r
+      ON EXTRACT(HOUR FROM d.created_at_ist) = r.hour
+    WHERE d.since_launch = TRUE
+      AND d.time_band = 'night'
+    GROUP BY d.city_clean
+),
+city_cost AS (
+    SELECT
+        city,
+        COUNT(*) * 56 * 2300 AS fixed_cost
+    FROM stores
+    WHERE night_enabled = TRUE
+    GROUP BY city
+)
+SELECT
+    m.city,
+    m.night_orders,
+    c.fixed_cost,
+    ROUND(
+        (m.margin_before_fixed - c.fixed_cost) / m.night_orders,
+        2
+    ) AS margin_per_night_order
+FROM city_margin m
+JOIN city_cost c ON m.city = c.city
+ORDER BY margin_per_night_order ASC;","Night contribution per order was negative in all four cities: Hyderabad −₹52.24, Gurugram −₹51.09, Mumbai −₹9.97, and Bengaluru −₹2.33."
+Q8," night_customers  repeat_customers  repeat_rate_pct
+            8968              7687            85.72","WITH customer_nights AS (
+    SELECT
+        customer_id,
+        COUNT(*) AS night_orders
+    FROM delivered_orders
+    WHERE since_launch = TRUE
+      AND time_band = 'night'
+    GROUP BY customer_id
+)
+SELECT
+    COUNT(*) AS night_customers,
+    COUNT(*) FILTER (WHERE night_orders >= 2) AS repeat_customers,
+    ROUND(
+        100.0 * COUNT(*) FILTER (WHERE night_orders >= 2)
+        / COUNT(*),
+        2
+    ) AS repeat_rate_pct
+FROM customer_nights;","Of 8,968 night customers, 7,687 returned (85.72%)."
+Q9,"time_band  original_gmv  refunded_gmv  refund_rate_pct
+      day   83063651.18    1503782.75             1.81
+    night   13940154.26     378998.28             2.72","SELECT
+    time_band,
+    ROUND(SUM(gmv), 2) AS original_gmv,
+    ROUND(SUM(gmv - net_gmv), 2) AS refunded_gmv,
+    ROUND(
+        100.0 * SUM(gmv - net_gmv) / SUM(gmv),
+        2
+    ) AS refund_rate_pct
+FROM delivered_orders
+WHERE since_launch = TRUE
+GROUP BY time_band
+ORDER BY time_band;",Refunds were 1.81% of original GMV by day and 2.72% at night.
+Q10," raw_rows  unique_order_ids  duplicate_rows
+   340249            336547            3702","SELECT
+    COUNT(*) AS raw_rows,
+    COUNT(DISTINCT order_id) AS unique_order_ids,
+    COUNT(*) - COUNT(DISTINCT order_id) AS duplicate_rows
+FROM orders;","The raw data contained 3,702 duplicate rows: 340,249 rows but 336,547 unique order IDs."
+Q11," utc_rows
+   102224","SELECT COUNT(*) AS utc_rows
+FROM orders
+WHERE source_system = 'legacy_pos';","The UTC filter returned 102,224 raw rows."
+Q12,"experiment_group  assigned_users  night_orders  orders_per_user
+         control           20902       13589.0           0.6501
+   free_delivery           21098       15754.0           0.7467","SELECT
+    experiment_group,
+    COUNT(*) AS assigned_users,
+    SUM(night_orders) AS night_orders,
+    ROUND(AVG(night_orders), 4) AS orders_per_user
+FROM experiment
+GROUP BY experiment_group
+ORDER BY experiment_group;","Free delivery increased night orders per assigned customer by 14.85%. The estimated contribution gain was ₹4.44, but its 95% confidence interval (−₹0.28 to ₹9.15) included zero."
